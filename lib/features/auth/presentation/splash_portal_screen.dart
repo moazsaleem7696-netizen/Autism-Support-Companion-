@@ -1,8 +1,5 @@
 import 'package:material_ui/material_ui.dart';
-import 'package:provider/provider.dart';
 
-import '../../../core/models/app_models.dart';
-import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/stitch_components.dart';
 import '../../profile/presentation/profile_and_settings_screens.dart';
@@ -16,7 +13,6 @@ class SplashPortalScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
-    final activeChild = context.select<AppState, ChildProfile>((s) => s.activeChild);
 
     return Scaffold(
       body: SafeArea(
@@ -79,7 +75,7 @@ class SplashPortalScreen extends StatelessWidget {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'A calm, predictable daily space for ${activeChild.name}, caregivers, and therapists.',
+                    'A calm, predictable daily space for children, caregivers, and therapists.',
                     textAlign: TextAlign.center,
                     style: textTheme.bodyLarge?.copyWith(
                       color: AppColors.onSurfaceVariant,

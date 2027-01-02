@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../../../core/services/supabase_sync_service.dart';
 import '../../../core/state/app_state.dart';
 import '../../../core/theme/app_theme.dart';
 import '../../../core/widgets/stitch_components.dart';
@@ -21,13 +22,27 @@ class CaregiverRegistrationScreen extends StatefulWidget {
 
 class _CaregiverRegistrationScreenState
     extends State<CaregiverRegistrationScreen> {
-  final _guardianCtrl = TextEditingController(text: 'Elena Carter');
-  final _emailCtrl = TextEditingController(text: 'elena.carter@family.org');
-  final _passwordCtrl = TextEditingController(text: 'CalmMorning2026');
-  final _phoneCtrl = TextEditingController(text: '(555) 234-8910');
+  // In cloud mode start empty so one family's details are never prefilled for
+  // another user. Offline demo mode keeps sample values for quick preview.
+  final _guardianCtrl = TextEditingController(
+    text: SupabaseSyncService.instance.isReady ? '' : 'Elena Carter',
+  );
+  final _emailCtrl = TextEditingController(
+    text: SupabaseSyncService.instance.isReady ? '' : 'elena.carter@family.org',
+  );
+  final _passwordCtrl = TextEditingController(
+    text: SupabaseSyncService.instance.isReady ? '' : 'CalmMorning2026',
+  );
+  final _phoneCtrl = TextEditingController(
+    text: SupabaseSyncService.instance.isReady ? '' : '(555) 234-8910',
+  );
   final _addressCtrl = TextEditingController();
-  final _childNameCtrl = TextEditingController(text: 'Leo');
-  final _ageCtrl = TextEditingController(text: '7');
+  final _childNameCtrl = TextEditingController(
+    text: SupabaseSyncService.instance.isReady ? '' : 'Leo',
+  );
+  final _ageCtrl = TextEditingController(
+    text: SupabaseSyncService.instance.isReady ? '' : '7',
+  );
   String _selectedAvatar = 'bear';
   String? _childPhotoPath;
   bool _onBehalf = true;
@@ -283,8 +298,12 @@ class CaregiverLoginScreen extends StatefulWidget {
 }
 
 class _CaregiverLoginScreenState extends State<CaregiverLoginScreen> {
-  final _emailCtrl = TextEditingController(text: 'elena.carter@family.org');
-  final _passwordCtrl = TextEditingController(text: 'CalmMorning2026');
+  final _emailCtrl = TextEditingController(
+    text: SupabaseSyncService.instance.isReady ? '' : 'elena.carter@family.org',
+  );
+  final _passwordCtrl = TextEditingController(
+    text: SupabaseSyncService.instance.isReady ? '' : 'CalmMorning2026',
+  );
   bool _obscure = true;
   bool _rememberMe = true;
   bool _loading = false;
@@ -322,7 +341,6 @@ class _CaregiverLoginScreenState extends State<CaregiverLoginScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final state = context.watch<AppState>();
     final textTheme = Theme.of(context).textTheme;
 
     return Scaffold(
@@ -361,7 +379,7 @@ class _CaregiverLoginScreenState extends State<CaregiverLoginScreen> {
                                 children: [
                                   Text('Guardian & Therapist', style: textTheme.titleLarge),
                                   Text(
-                                    "${state.activeChild.name}'s Support Circle",
+                                    'Family Support Circle',
                                     style: textTheme.bodyMedium,
                                   ),
                                 ],
@@ -471,7 +489,9 @@ class PasswordRecoveryScreen extends StatefulWidget {
 }
 
 class _PasswordRecoveryScreenState extends State<PasswordRecoveryScreen> {
-  final _emailCtrl = TextEditingController(text: 'elena.carter@family.org');
+  final _emailCtrl = TextEditingController(
+    text: SupabaseSyncService.instance.isReady ? '' : 'elena.carter@family.org',
+  );
   bool _sent = false;
   bool _sending = false;
   String? _error;

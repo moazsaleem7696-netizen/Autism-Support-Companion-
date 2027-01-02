@@ -332,7 +332,7 @@ Future<bool> showCaregiverPinDialog(BuildContext context) async {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Enter your 4-digit Caregiver PIN to open Caregiver Portal (default: ${state.caregiver.caregiverPin}).',
+              'Enter your Caregiver PIN to open Caregiver Portal.',
               style: Theme.of(ctx).textTheme.bodyMedium,
             ),
             const SizedBox(height: 12),

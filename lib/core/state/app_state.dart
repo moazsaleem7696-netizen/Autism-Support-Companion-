@@ -18,8 +18,24 @@ class AppState extends ChangeNotifier {
   static const _kCompletedScenariosKey = 'asc_completed_scenarios_v1';
   static const _kLanguageKey = 'asc_language_v1';
 
+  static const _allPrefKeys = <String>[
+    _kCaregiverKey,
+    _kChildrenKey,
+    _kActiveChildIdKey,
+    _kAacCardsKey,
+    _kRoutineKey,
+    _kMoodLogsKey,
+    _kCompletedScenariosKey,
+    _kLanguageKey,
+  ];
+
   final Uuid _uuid = const Uuid();
   SharedPreferences? _prefs;
+
+  /// Local cache namespace. Cloud accounts use their auth user id so one
+  /// account can never read another account's cached data. Offline/demo mode
+  /// uses the "local" namespace.
+  String _storageScope = 'local';
 
   UserPortal _portal = UserPortal.splash;
   CaregiverAccount _caregiver = DefaultSeedData.defaultCaregiver;
@@ -37,10 +53,14 @@ class AppState extends ChangeNotifier {
   UserPortal get portal => _portal;
   CaregiverAccount get caregiver => _caregiver;
   List<ChildProfile> get children => List.unmodifiable(_children);
-  ChildProfile get activeChild => _children.firstWhere(
-        (c) => c.id == _activeChildId,
-        orElse: () => _children.first,
-      );
+  ChildProfile get activeChild {
+    if (_children.isEmpty) return DefaultSeedData.defaultChildren.first;
+    return _children.firstWhere(
+      (c) => c.id == _activeChildId,
+      orElse: () => _children.first,
+    );
+  }
+
   List<AacCard> get aacCards => List.unmodifiable(_aacCards);
   List<String> get sentenceWords => List.unmodifiable(_sentenceWords);
   String get sentenceText => _sentenceWords.join(' ');
@@ -63,13 +83,22 @@ class AppState extends ChangeNotifier {
     return null;
   }
 
+  String _scopedKey(String baseKey) => '${baseKey}__$_storageScope';
+
+  String _friendlyError(Object error) =>
+      error.toString().replaceFirst('Exception: ', '').trim();
+
   Future<void> initialize() async {
     try {
       _prefs = await SharedPreferences.getInstance();
-      _loadFromPrefs();
+      await _clearLegacyUnscopedPrefs();
     } catch (e) {
       debugPrint('SharedPreferences load fallback: $e');
     }
+
+    _storageScope = SupabaseSyncService.instance.currentUserId ?? 'local';
+    _loadFromPrefs();
+
     if (SupabaseSyncService.instance.hasAuthenticatedUser) {
       await hydrateFromSupabase();
     }
@@ -77,58 +106,158 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> hydrateFromSupabase() async {
-    final snapshot = await SupabaseSyncService.instance.fetchCaregiverSnapshot();
-    if (snapshot == null) return;
+  void _resetToDefaults() {
+    _caregiver = DefaultSeedData.defaultCaregiver;
+    _children = List.of(DefaultSeedData.defaultChildren);
+    _activeChildId = _children.first.id;
+    _aacCards = List.of(DefaultSeedData.defaultAacCards);
+    _sentenceWords.clear();
+    _routine = DefaultSeedData.defaultRoutine();
+    _moodLogs = DefaultSeedData.defaultMoodLogs();
+    _scenarios = List.of(DefaultSeedData.defaultSocialScenarios);
+    _guidanceLanguage = 'en';
+    _caregiverHelpAlert = null;
+  }
 
-    if (snapshot.caregiver != null) {
-      _caregiver = snapshot.caregiver!;
+  ChildProfile _seedChildFor(CaregiverAccount caregiver) {
+    return ChildProfile(
+      id: _uuid.v4(),
+      caregiverId: caregiver.id,
+      name: 'My Child',
+      age: 7,
+      avatarKey: 'bear',
+      avatarPath: 'assets/images/avatar_bear.png',
+      emergencyContactName:
+          caregiver.fullName.trim().isEmpty ? 'Guardian' : '${caregiver.fullName} (Guardian)',
+      emergencyContactPhone: caregiver.phone,
+      rewardStars: 0,
+    );
+  }
+
+  /// Removes cached data written by older app versions that stored every
+  /// account under the same keys.
+  Future<void> _clearLegacyUnscopedPrefs() async {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    for (final key in _allPrefKeys) {
+      if (prefs.containsKey(key)) {
+        await prefs.remove(key);
+      }
     }
-    if (snapshot.children.isNotEmpty) {
-      _children = snapshot.children;
-      _activeChildId = _children.first.id;
-    } else {
-      // Seed initial child & routine into Supabase on first cloud login
-      final seededChild = activeChild.copyWith();
-      await SupabaseSyncService.instance.upsertChildProfile(seededChild);
-      await SupabaseSyncService.instance.upsertRoutine(_routine, seededChild.id);
+  }
+
+  Future<void> _clearScopedPrefs(String scope) async {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    for (final key in _allPrefKeys) {
+      await prefs.remove('${key}__$scope');
+    }
+  }
+
+  Future<bool> hydrateFromSupabase() async {
+    final service = SupabaseSyncService.instance;
+    final userId = service.currentUserId;
+    if (userId == null) return false;
+
+    final snapshot = await service.fetchCaregiverSnapshot();
+    if (snapshot == null) return false;
+
+    if (_storageScope != userId) {
+      _storageScope = userId;
+      _resetToDefaults();
     }
 
-    if (snapshot.customAacCards.isNotEmpty) {
-      final merged = <String, AacCard>{
-        for (final c in DefaultSeedData.defaultAacCards) c.id: c,
-        for (final c in snapshot.customAacCards) c.id: c,
-      };
-      _aacCards = merged.values.toList();
-    }
-    if (snapshot.routine != null && snapshot.routine!.tasks.isNotEmpty) {
-      _routine = snapshot.routine!;
-    }
-    if (snapshot.moodLogs.isNotEmpty) {
-      _moodLogs = snapshot.moodLogs;
-    }
-    if (snapshot.completedScenarioIds.isNotEmpty) {
-      _scenarios = _scenarios
-          .map((s) => s.copyWith(isCompleted: snapshot.completedScenarioIds.contains(s.id)))
-          .toList();
-    }
+    await _applyRemoteSnapshot(snapshot, userId);
 
     await _saveAll();
     notifyListeners();
+    return true;
+  }
+
+  Future<void> _applyRemoteSnapshot(
+    SupabaseHydrationData snapshot,
+    String userId,
+  ) async {
+    final service = SupabaseSyncService.instance;
+
+    // 1. Caregiver profile — only the authenticated user's own row.
+    final remoteCaregiver = snapshot.caregiver;
+    if (remoteCaregiver != null) {
+      _caregiver = remoteCaregiver.id == userId
+          ? remoteCaregiver
+          : CaregiverAccount(
+              id: userId,
+              fullName: remoteCaregiver.fullName,
+              email: remoteCaregiver.email,
+              phone: remoteCaregiver.phone,
+              address: remoteCaregiver.address,
+              preferredLanguage: remoteCaregiver.preferredLanguage,
+              caregiverPin: remoteCaregiver.caregiverPin,
+            );
+    } else {
+      final metadataName = service.currentUserFullName?.trim() ?? '';
+      _caregiver = CaregiverAccount(
+        id: userId,
+        fullName: metadataName.isEmpty ? 'Caregiver' : metadataName,
+        email: service.currentUserEmail ?? '',
+        phone: '',
+        address: '',
+        caregiverPin: '1234',
+      );
+      await service.upsertCaregiverProfile(_caregiver);
+    }
+
+    // 2. Children — replace entirely; never keep stale/default children.
+    if (snapshot.children.isNotEmpty) {
+      _children = List.of(snapshot.children);
+      _activeChildId = _children.first.id;
+    } else {
+      final seeded = _seedChildFor(_caregiver);
+      _children = [seeded];
+      _activeChildId = seeded.id;
+      await service.upsertChildProfile(seeded);
+    }
+
+    // 3. AAC cards — global defaults + only this child's custom cards.
+    _aacCards = [
+      ...DefaultSeedData.defaultAacCards,
+      ...snapshot.customAacCards,
+    ];
+
+    // 4. Routine — replace entirely; seed a fresh per-child routine if none.
+    if (snapshot.routine != null) {
+      _routine = snapshot.routine!;
+    } else {
+      _routine = DefaultSeedData.defaultRoutine();
+      await service.upsertRoutine(_routine, activeChild.id);
+    }
+
+    // 5. Mood logs & social progress — always replace, including with empty.
+    _moodLogs = List.of(snapshot.moodLogs);
+    _scenarios = DefaultSeedData.defaultSocialScenarios
+        .map((s) => s.copyWith(
+              isCompleted: snapshot.completedScenarioIds.contains(s.id),
+            ))
+        .toList();
+
+    _sentenceWords.clear();
+    _caregiverHelpAlert = null;
+    _guidanceLanguage = _caregiver.preferredLanguage;
+    await TtsService.instance.setRate(activeChild.ttsRate);
   }
 
   void _loadFromPrefs() {
     final prefs = _prefs;
     if (prefs == null) return;
 
-    final cgJson = prefs.getString(_kCaregiverKey);
+    final cgJson = prefs.getString(_scopedKey(_kCaregiverKey));
     if (cgJson != null) {
       _caregiver = CaregiverAccount.fromJson(
         jsonDecode(cgJson) as Map<String, dynamic>,
       );
     }
 
-    final childrenJson = prefs.getString(_kChildrenKey);
+    final childrenJson = prefs.getString(_scopedKey(_kChildrenKey));
     if (childrenJson != null) {
       final list = jsonDecode(childrenJson) as List;
       if (list.isNotEmpty) {
@@ -138,9 +267,9 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    _activeChildId = prefs.getString(_kActiveChildIdKey) ?? _children.first.id;
+    _activeChildId = prefs.getString(_scopedKey(_kActiveChildIdKey)) ?? _children.first.id;
 
-    final aacJson = prefs.getString(_kAacCardsKey);
+    final aacJson = prefs.getString(_scopedKey(_kAacCardsKey));
     if (aacJson != null) {
       final list = jsonDecode(aacJson) as List;
       if (list.isNotEmpty) {
@@ -150,56 +279,60 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    final routineJson = prefs.getString(_kRoutineKey);
+    final routineJson = prefs.getString(_scopedKey(_kRoutineKey));
     if (routineJson != null) {
       _routine = VisualRoutine.fromJson(
         jsonDecode(routineJson) as Map<String, dynamic>,
       );
     }
 
-    final moodJson = prefs.getString(_kMoodLogsKey);
+    final moodJson = prefs.getString(_scopedKey(_kMoodLogsKey));
     if (moodJson != null) {
       final list = jsonDecode(moodJson) as List;
-      if (list.isNotEmpty) {
-        _moodLogs = list
-            .map((e) => MoodEntry.fromJson(Map<String, dynamic>.from(e as Map)))
-            .toList();
-      }
+      _moodLogs = list
+          .map((e) => MoodEntry.fromJson(Map<String, dynamic>.from(e as Map)))
+          .toList();
     }
 
-    final completedIds = prefs.getStringList(_kCompletedScenariosKey);
+    final completedIds = prefs.getStringList(_scopedKey(_kCompletedScenariosKey));
     if (completedIds != null) {
       _scenarios = _scenarios
           .map((s) => s.copyWith(isCompleted: completedIds.contains(s.id)))
           .toList();
     }
 
-    _guidanceLanguage = prefs.getString(_kLanguageKey) ?? 'en';
+    _guidanceLanguage = prefs.getString(_scopedKey(_kLanguageKey)) ?? 'en';
   }
 
   Future<void> _saveAll() async {
     final prefs = _prefs;
     if (prefs == null) return;
-    await prefs.setString(_kCaregiverKey, jsonEncode(_caregiver.toJson()));
     await prefs.setString(
-      _kChildrenKey,
+      _scopedKey(_kCaregiverKey),
+      jsonEncode(_caregiver.toJson()),
+    );
+    await prefs.setString(
+      _scopedKey(_kChildrenKey),
       jsonEncode(_children.map((c) => c.toJson()).toList()),
     );
-    await prefs.setString(_kActiveChildIdKey, _activeChildId);
+    await prefs.setString(_scopedKey(_kActiveChildIdKey), _activeChildId);
     await prefs.setString(
-      _kAacCardsKey,
+      _scopedKey(_kAacCardsKey),
       jsonEncode(_aacCards.map((a) => a.toJson()).toList()),
     );
-    await prefs.setString(_kRoutineKey, jsonEncode(_routine.toJson()));
     await prefs.setString(
-      _kMoodLogsKey,
+      _scopedKey(_kRoutineKey),
+      jsonEncode(_routine.toJson()),
+    );
+    await prefs.setString(
+      _scopedKey(_kMoodLogsKey),
       jsonEncode(_moodLogs.map((m) => m.toJson()).toList()),
     );
     await prefs.setStringList(
-      _kCompletedScenariosKey,
+      _scopedKey(_kCompletedScenariosKey),
       _scenarios.where((s) => s.isCompleted).map((s) => s.id).toList(),
     );
-    await prefs.setString(_kLanguageKey, _guidanceLanguage);
+    await prefs.setString(_scopedKey(_kLanguageKey), _guidanceLanguage);
   }
 
   // --- Navigation & Auth Flows (UC-01, UC-02, UC-10) ---
@@ -220,38 +353,55 @@ class AppState extends ChangeNotifier {
     String phone = '',
     String address = '',
   }) async {
+    final service = SupabaseSyncService.instance;
     String? remoteUserId;
-    if (SupabaseSyncService.instance.isReady) {
+    if (service.isReady) {
       try {
-        remoteUserId = await SupabaseSyncService.instance.signUpCaregiver(
+        remoteUserId = await service.signUpCaregiver(
           email: email,
           password: password,
           fullName: guardianName,
         );
       } catch (e) {
-        return e.toString();
+        return _friendlyError(e);
+      }
+      if (remoteUserId == null || !service.hasAuthenticatedUser) {
+        return 'Unable to create your account right now. Please try signing in.';
       }
     }
 
-    final caregiverId = remoteUserId ?? _caregiver.id;
+    final caregiverId = remoteUserId ?? _uuid.v4();
+
+    // Start from a completely clean local state for the new account.
+    _storageScope = remoteUserId ?? 'local';
     _caregiver = CaregiverAccount(
       id: caregiverId,
-      fullName: guardianName.trim().isEmpty ? 'Elena Carter' : guardianName.trim(),
+      fullName: guardianName.trim().isEmpty ? 'Caregiver' : guardianName.trim(),
       email: email.trim(),
-      phone: phone.trim().isEmpty ? '(555) 234-8910' : phone.trim(),
+      phone: phone.trim(),
       address: address.trim(),
     );
+    _children = [];
+    _aacCards = List.of(DefaultSeedData.defaultAacCards);
+    _sentenceWords.clear();
+    _routine = DefaultSeedData.defaultRoutine();
+    _moodLogs = [];
+    _scenarios = DefaultSeedData.defaultSocialScenarios
+        .map((s) => s.copyWith(isCompleted: false))
+        .toList();
+    _guidanceLanguage = 'en';
+    _caregiverHelpAlert = null;
 
     String? resolvedAvatarPath = avatarPath ??
         (avatarKey == 'bear' ? 'assets/images/avatar_bear.png' : null);
 
     if (avatarPath != null &&
         !avatarPath.startsWith('assets/') &&
-        SupabaseSyncService.instance.hasAuthenticatedUser) {
-      final uploaded = await SupabaseSyncService.instance.uploadImage(
+        service.hasAuthenticatedUser) {
+      final uploaded = await service.uploadImage(
         bucket: 'avatars',
         localPath: avatarPath,
-        fileName: 'child_${_uuid.v4()}.jpg',
+        fileName: 'child_${caregiverId}_${_uuid.v4()}.jpg',
       );
       if (uploaded != null) {
         resolvedAvatarPath = uploaded;
@@ -261,22 +411,25 @@ class AppState extends ChangeNotifier {
     final newChild = ChildProfile(
       id: _uuid.v4(),
       caregiverId: caregiverId,
-      name: childName.trim().isEmpty ? 'Leo' : childName.trim(),
+      name: childName.trim().isEmpty ? 'My Child' : childName.trim(),
       age: childAge,
       avatarKey: avatarKey,
       avatarPath: resolvedAvatarPath,
       emergencyContactName: '${_caregiver.fullName} (Guardian)',
       emergencyContactPhone: _caregiver.phone,
+      rewardStars: 0,
     );
 
-    _children = [newChild, ..._children.where((c) => c.name != newChild.name)];
+    _children = [newChild];
     _activeChildId = newChild.id;
     _portal = UserPortal.caregiver;
 
     await _saveAll();
-    await SupabaseSyncService.instance.upsertCaregiverProfile(_caregiver);
-    await SupabaseSyncService.instance.upsertChildProfile(newChild);
-    await SupabaseSyncService.instance.upsertRoutine(_routine, newChild.id);
+    if (service.hasAuthenticatedUser) {
+      await service.upsertCaregiverProfile(_caregiver);
+      await service.upsertChildProfile(newChild);
+      await service.upsertRoutine(_routine, newChild.id);
+    }
     notifyListeners();
     return null;
   }
@@ -287,17 +440,43 @@ class AppState extends ChangeNotifier {
     bool rememberMe = true,
   }) async {
     _rememberCaregiver = rememberMe;
-    if (SupabaseSyncService.instance.isReady) {
+    final service = SupabaseSyncService.instance;
+
+    if (service.isReady) {
+      String? userId;
       try {
-        await SupabaseSyncService.instance.signInCaregiver(
+        userId = await service.signInCaregiver(
           email: email,
           password: password,
         );
-        await hydrateFromSupabase();
       } catch (e) {
-        return e.toString();
+        return _friendlyError(e);
       }
+      if (userId == null || !service.hasAuthenticatedUser) {
+        return 'Sign in failed. Please check your email and password.';
+      }
+
+      // Isolate this account before loading anything from the cloud.
+      _storageScope = userId;
+      _resetToDefaults();
+      _loadFromPrefs();
+
+      final loaded = await hydrateFromSupabase();
+      if (!loaded) {
+        await service.signOut();
+        _storageScope = 'local';
+        _resetToDefaults();
+        notifyListeners();
+        return 'Unable to load your account data. Please check your connection and try again.';
+      }
+
+      _portal = UserPortal.caregiver;
+      await _saveAll();
+      notifyListeners();
+      return null;
     }
+
+    // Offline/demo mode (Supabase not configured).
     _caregiver = _caregiver.copyWith(email: email.trim());
     _portal = UserPortal.caregiver;
     await _saveAll();
@@ -314,7 +493,7 @@ class AppState extends ChangeNotifier {
       try {
         await SupabaseSyncService.instance.resetPassword(trimmed);
       } catch (e) {
-        return e.toString();
+        return _friendlyError(e);
       }
     }
     return null;
@@ -336,7 +515,12 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> logout() async {
+    final previousScope = _storageScope;
     await SupabaseSyncService.instance.signOut();
+    await _clearScopedPrefs(previousScope);
+    _storageScope = 'local';
+    _resetToDefaults();
+    _rememberCaregiver = false;
     _portal = UserPortal.splash;
     notifyListeners();
   }

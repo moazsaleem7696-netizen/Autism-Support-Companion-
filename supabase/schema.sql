@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+DROP TRIGGER IF EXISTS trg_profiles_updated_at ON public.profiles;
 CREATE TRIGGER trg_profiles_updated_at
   BEFORE UPDATE ON public.profiles
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
@@ -86,7 +87,7 @@ BEGIN
   ON CONFLICT (id) DO NOTHING;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
 
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
@@ -126,6 +127,7 @@ CREATE TABLE IF NOT EXISTS public.child_profiles (
 
 CREATE INDEX IF NOT EXISTS idx_child_profiles_caregiver ON public.child_profiles(caregiver_id);
 
+DROP TRIGGER IF EXISTS trg_child_profiles_updated_at ON public.child_profiles;
 CREATE TRIGGER trg_child_profiles_updated_at
   BEFORE UPDATE ON public.child_profiles
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
@@ -162,6 +164,7 @@ CREATE TABLE IF NOT EXISTS public.routines (
 
 CREATE INDEX IF NOT EXISTS idx_routines_child ON public.routines(child_id);
 
+DROP TRIGGER IF EXISTS trg_routines_updated_at ON public.routines;
 CREATE TRIGGER trg_routines_updated_at
   BEFORE UPDATE ON public.routines
   FOR EACH ROW EXECUTE FUNCTION public.set_updated_at();
@@ -249,24 +252,31 @@ ALTER TABLE public.social_training_progress ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.sensory_resources ENABLE ROW LEVEL SECURITY;
 
 -- Profiles: users manage only their own row
+DROP POLICY IF EXISTS "Users can view own profile" ON public.profiles;
 CREATE POLICY "Users can view own profile" ON public.profiles
   FOR SELECT USING (auth.uid() = id);
+DROP POLICY IF EXISTS "Users can update own profile" ON public.profiles;
 CREATE POLICY "Users can update own profile" ON public.profiles
-  FOR UPDATE USING (auth.uid() = id);
+  FOR UPDATE USING (auth.uid() = id)
+  WITH CHECK (auth.uid() = id);
+DROP POLICY IF EXISTS "Users can insert own profile" ON public.profiles;
 CREATE POLICY "Users can insert own profile" ON public.profiles
   FOR INSERT WITH CHECK (auth.uid() = id);
 
 -- Child profiles: caregivers manage their own children
+DROP POLICY IF EXISTS "Caregivers manage own children" ON public.child_profiles;
 CREATE POLICY "Caregivers manage own children" ON public.child_profiles
   FOR ALL USING (auth.uid() = caregiver_id)
   WITH CHECK (auth.uid() = caregiver_id);
 
 -- AAC cards: everyone can read global defaults (child_id IS NULL); caregivers manage their child's cards
+DROP POLICY IF EXISTS "Read global and own AAC cards" ON public.aac_cards;
 CREATE POLICY "Read global and own AAC cards" ON public.aac_cards
   FOR SELECT USING (
     child_id IS NULL OR
     EXISTS (SELECT 1 FROM public.child_profiles cp WHERE cp.id = aac_cards.child_id AND cp.caregiver_id = auth.uid())
   );
+DROP POLICY IF EXISTS "Manage own child AAC cards" ON public.aac_cards;
 CREATE POLICY "Manage own child AAC cards" ON public.aac_cards
   FOR ALL USING (
     EXISTS (SELECT 1 FROM public.child_profiles cp WHERE cp.id = aac_cards.child_id AND cp.caregiver_id = auth.uid())
@@ -276,6 +286,7 @@ CREATE POLICY "Manage own child AAC cards" ON public.aac_cards
   );
 
 -- Routines & tasks: scoped via child_profiles.caregiver_id
+DROP POLICY IF EXISTS "Caregivers manage child routines" ON public.routines;
 CREATE POLICY "Caregivers manage child routines" ON public.routines
   FOR ALL USING (
     EXISTS (SELECT 1 FROM public.child_profiles cp WHERE cp.id = routines.child_id AND cp.caregiver_id = auth.uid())
@@ -284,6 +295,7 @@ CREATE POLICY "Caregivers manage child routines" ON public.routines
     EXISTS (SELECT 1 FROM public.child_profiles cp WHERE cp.id = routines.child_id AND cp.caregiver_id = auth.uid())
   );
 
+DROP POLICY IF EXISTS "Caregivers manage routine tasks" ON public.routine_tasks;
 CREATE POLICY "Caregivers manage routine tasks" ON public.routine_tasks
   FOR ALL USING (
     EXISTS (
@@ -301,6 +313,7 @@ CREATE POLICY "Caregivers manage routine tasks" ON public.routine_tasks
   );
 
 -- Mood incident logs
+DROP POLICY IF EXISTS "Caregivers manage child mood logs" ON public.mood_incident_logs;
 CREATE POLICY "Caregivers manage child mood logs" ON public.mood_incident_logs
   FOR ALL USING (
     EXISTS (SELECT 1 FROM public.child_profiles cp WHERE cp.id = mood_incident_logs.child_id AND cp.caregiver_id = auth.uid())
@@ -310,9 +323,11 @@ CREATE POLICY "Caregivers manage child mood logs" ON public.mood_incident_logs
   );
 
 -- Social scenarios (public read) & training progress (caregiver scoped)
+DROP POLICY IF EXISTS "Public read social scenarios" ON public.social_scenarios;
 CREATE POLICY "Public read social scenarios" ON public.social_scenarios
   FOR SELECT USING (TRUE);
 
+DROP POLICY IF EXISTS "Caregivers manage child social progress" ON public.social_training_progress;
 CREATE POLICY "Caregivers manage child social progress" ON public.social_training_progress
   FOR ALL USING (
     EXISTS (SELECT 1 FROM public.child_profiles cp WHERE cp.id = social_training_progress.child_id AND cp.caregiver_id = auth.uid())
@@ -322,6 +337,7 @@ CREATE POLICY "Caregivers manage child social progress" ON public.social_trainin
   );
 
 -- Sensory resources (public read)
+DROP POLICY IF EXISTS "Public read sensory resources" ON public.sensory_resources;
 CREATE POLICY "Public read sensory resources" ON public.sensory_resources
   FOR SELECT USING (TRUE);
 
@@ -329,18 +345,52 @@ CREATE POLICY "Public read sensory resources" ON public.sensory_resources
 -- 12. Supabase Storage Buckets
 -- ============================================================================
 INSERT INTO storage.buckets (id, name, public)
-VALUES ('avatars', 'avatars', TRUE)
-ON CONFLICT (id) DO NOTHING;
+VALUES ('avatars', 'avatars', FALSE)
+ON CONFLICT (id) DO UPDATE SET public = EXCLUDED.public;
 
 INSERT INTO storage.buckets (id, name, public)
 VALUES ('aac-media', 'aac-media', FALSE)
-ON CONFLICT (id) DO NOTHING;
+ON CONFLICT (id) DO UPDATE SET public = EXCLUDED.public;
 
-CREATE POLICY "Authenticated users upload avatars" ON storage.objects
-  FOR INSERT TO authenticated WITH CHECK (bucket_id = 'avatars');
-CREATE POLICY "Public read avatars" ON storage.objects
-  FOR SELECT USING (bucket_id = 'avatars');
+-- Avatars: private bucket; each user can only access files inside their own
+-- auth.uid() folder (path format: <user_id>/<file_name>).
+DROP POLICY IF EXISTS "Authenticated users upload avatars" ON storage.objects;
+DROP POLICY IF EXISTS "Public read avatars" ON storage.objects;
+DROP POLICY IF EXISTS "Users upload own avatars" ON storage.objects;
+DROP POLICY IF EXISTS "Users read own avatars" ON storage.objects;
+DROP POLICY IF EXISTS "Users update own avatars" ON storage.objects;
+DROP POLICY IF EXISTS "Users delete own avatars" ON storage.objects;
 
+CREATE POLICY "Users upload own avatars" ON storage.objects
+  FOR INSERT TO authenticated
+  WITH CHECK (
+    bucket_id = 'avatars'
+    AND (storage.foldername(name))[1] = auth.uid()::TEXT
+  );
+CREATE POLICY "Users read own avatars" ON storage.objects
+  FOR SELECT TO authenticated
+  USING (
+    bucket_id = 'avatars'
+    AND (storage.foldername(name))[1] = auth.uid()::TEXT
+  );
+CREATE POLICY "Users update own avatars" ON storage.objects
+  FOR UPDATE TO authenticated
+  USING (
+    bucket_id = 'avatars'
+    AND (storage.foldername(name))[1] = auth.uid()::TEXT
+  )
+  WITH CHECK (
+    bucket_id = 'avatars'
+    AND (storage.foldername(name))[1] = auth.uid()::TEXT
+  );
+CREATE POLICY "Users delete own avatars" ON storage.objects
+  FOR DELETE TO authenticated
+  USING (
+    bucket_id = 'avatars'
+    AND (storage.foldername(name))[1] = auth.uid()::TEXT
+  );
+
+DROP POLICY IF EXISTS "Authenticated users manage own aac media" ON storage.objects;
 CREATE POLICY "Authenticated users manage own aac media" ON storage.objects
   FOR ALL TO authenticated USING (bucket_id = 'aac-media' AND (storage.foldername(name))[1] = auth.uid()::TEXT)
   WITH CHECK (bucket_id = 'aac-media' AND (storage.foldername(name))[1] = auth.uid()::TEXT);

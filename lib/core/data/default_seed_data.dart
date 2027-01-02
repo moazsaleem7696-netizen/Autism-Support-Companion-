@@ -1,7 +1,11 @@
+import 'package:uuid/uuid.dart';
+
 import '../models/app_models.dart';
 
 class DefaultSeedData {
   DefaultSeedData._();
+
+  static const Uuid _uuid = Uuid();
 
   static const CaregiverAccount defaultCaregiver = CaregiverAccount(
     id: 'local-caregiver',
@@ -127,16 +131,18 @@ class DefaultSeedData {
     AacCard(id: 'aac-t4', category: AacCategory.funToys, label: 'Book', ttsPhrase: 'Read a book', iconName: 'menu_book', sortOrder: 4),
   ];
 
+  /// Builds a fresh routine with unique UUIDs so every caregiver/child gets
+  /// their own database rows (routines.id / routine_tasks.id are UUID PKs).
   static VisualRoutine defaultRoutine() {
     final now = DateTime.now();
     return VisualRoutine(
-      id: 'morning-routine',
+      id: _uuid.v4(),
       title: 'Morning Routine',
       daysOfWeek: const ['M', 'T', 'W', 'T2', 'F'],
       alertMode: 'gentle_chime',
       tasks: [
         RoutineTask(
-          id: 'task-1',
+          id: _uuid.v4(),
           title: 'Brush Teeth',
           iconName: 'dentistry',
           durationMinutes: 5,
@@ -150,8 +156,8 @@ class DefaultSeedData {
             TaskStep(title: 'Rinse mouth', instruction: 'Swish cool water and spit into the sink.', shortAction: 'Rinse'),
           ],
         ),
-        const RoutineTask(
-          id: 'task-2',
+        RoutineTask(
+          id: _uuid.v4(),
           title: 'Eat Breakfast',
           iconName: 'bakery_dining',
           durationMinutes: 10,
@@ -164,8 +170,8 @@ class DefaultSeedData {
             TaskStep(title: 'Drink cool water', instruction: 'Finish your glass of water.', shortAction: 'Drink'),
           ],
         ),
-        const RoutineTask(
-          id: 'task-3',
+        RoutineTask(
+          id: _uuid.v4(),
           title: 'Wash Hands',
           iconName: 'clean_hands',
           durationMinutes: 2,
@@ -199,8 +205,8 @@ class DefaultSeedData {
             ),
           ],
         ),
-        const RoutineTask(
-          id: 'task-4',
+        RoutineTask(
+          id: _uuid.v4(),
           title: 'Get Dressed',
           iconName: 'checkroom',
           durationMinutes: 8,
@@ -212,8 +218,8 @@ class DefaultSeedData {
             TaskStep(title: 'Put on socks', instruction: 'Slide on your soft cotton socks.', shortAction: 'Socks'),
           ],
         ),
-        const RoutineTask(
-          id: 'task-5',
+        RoutineTask(
+          id: _uuid.v4(),
           title: 'Pack Backpack',
           iconName: 'backpack',
           durationMinutes: 5,

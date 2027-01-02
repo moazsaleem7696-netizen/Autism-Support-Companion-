@@ -40,6 +40,13 @@ class SupabaseSyncService {
 
   bool get hasAuthenticatedUser => _client?.auth.currentUser != null;
 
+  String? get currentUserId => _client?.auth.currentUser?.id;
+
+  String? get currentUserEmail => _client?.auth.currentUser?.email;
+
+  String? get currentUserFullName =>
+      _client?.auth.currentUser?.userMetadata?['full_name']?.toString();
+
   Future<void> initialize() async {
     if (_initialized || !SupabaseConfig.isConfigured) return;
     try {
@@ -65,7 +72,13 @@ class SupabaseSyncService {
       password: password,
       data: {'full_name': fullName},
     );
-    return res.user?.id;
+    if (res.session == null) {
+      throw Exception(
+        'Account created, but email confirmation is required before signing in. '
+        'Please confirm your email, then log in.',
+      );
+    }
+    return res.session!.user.id;
   }
 
   Future<String?> signInCaregiver({
@@ -130,10 +143,10 @@ class SupabaseSyncService {
             bytes,
             fileOptions: const FileOptions(upsert: true),
           );
-      if (bucket == 'avatars') {
-        return client.storage.from(bucket).getPublicUrl(storagePath);
-      }
-      return await client.storage.from(bucket).createSignedUrl(storagePath, 60 * 60 * 24 * 365);
+      // Both buckets are private and scoped to the authenticated user's folder.
+      return await client.storage
+          .from(bucket)
+          .createSignedUrl(storagePath, 60 * 60 * 24 * 365);
     } catch (e) {
       debugPrint('Supabase uploadImage skipped: $e');
       return null;
